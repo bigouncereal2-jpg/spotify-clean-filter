@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Clean Filter</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="brand"><span class="mark" aria-hidden="true"></span>Clean Filter</div>
+    <div class="status" id="status"><span class="dot"></span><span id="status-text">Starting</span></div>
+  </header>
+
+  <main class="layout">
+    <section class="main">
+      <div class="banners" id="banners"></div>
+
+      <section class="now">
+        <p class="label">On your speakers</p>
+        <h1 id="title">Nothing playing yet</h1>
+        <p class="artist" id="artist"></p>
+        <p class="meta" id="meta"></p>
+      </section>
+
+      <section class="tape-panel" aria-label="Delay tape">
+        <div class="tape-head">
+          <span>What you hear</span>
+          <span id="tape-right">What Spotify is playing</span>
+        </div>
+        <canvas id="tape" height="168"></canvas>
+        <div class="legend">
+          <span><i class="key key-clean"></i>Plays</span>
+          <span><i class="key key-vocals"></i>Vocals removed</span>
+          <span><i class="key key-cut"></i><span id="cut-legend">Swear cut</span></span>
+          <span><i class="key key-pending"></i>Still checking</span>
+        </div>
+      </section>
+
+      <section class="heard">
+        <div class="section-head"><h2>Heard by the filter</h2><span class="hint">Faded words are unclear, so strict mode removes their vocals</span></div>
+        <p class="words" id="words"></p>
+      </section>
+
+      <section class="cuts">
+        <div class="section-head"><h2>Cuts</h2><span class="hint" id="cuts-hint"></span></div>
+        <ol id="events"></ol>
+      </section>
+    </section>
+
+    <aside class="side">
+      <section class="card">
+        <h2>Protection</h2>
+        <div class="segmented" role="radiogroup" aria-label="Protection level">
+          <button role="radio" data-strict="true">Strict</button>
+          <button role="radio" data-strict="false">Swears only</button>
+        </div>
+        <p class="caption" id="strict-caption"></p>
+        <span class="row-title">On a swear</span>
+        <div class="segmented" role="radiogroup" aria-label="What happens on a swear" id="cut-style">
+          <button role="radio" data-cut="vocals">Remove vocals</button>
+          <button role="radio" data-cut="silence">Silence</button>
+        </div>
+        <p class="caption" id="cut-caption"></p>
+        <label class="row toggle">
+          <span><span class="row-title">Mild words too</span><span class="caption">damn, hell, crap</span></span>
+          <input type="checkbox" id="mild"><span class="switch" aria-hidden="true"></span>
+        </label>
+      </section>
+
+      <section class="card">
+        <h2>Playback</h2>
+        <label class="field">
+          <span class="field-head"><span>Delay</span><span class="mono" id="delay-value"></span></span>
+          <input type="range" id="delay" min="12" max="24" step="1">
+          <span class="caption">Longer gives speech recognition more time to check each word</span>
+        </label>
+        <label class="field">
+          <span class="field-head"><span>Speakers</span></span>
+          <select id="device"></select>
+        </label>
+      </section>
+
+      <section class="card">
+        <h2>Spotify</h2>
+        <p class="route" id="route"><span class="dot"></span><span id="route-text"></span></p>
+        <button class="primary" id="route-btn" hidden>Route Spotify through the filter</button>
+        <button class="quiet" id="restore-btn" hidden>Stop filtering</button>
+        <button class="secondary" id="words-btn">Edit word list</button>
+      </section>
+
+      <section class="card stats">
+        <div><span class="figure mono" id="stat-cuts">0</span><span class="caption">Cuts this session</span></div>
+        <div><span class="figure mono" id="stat-vocals">0:00</span><span class="caption">Vocals removed</span></div>
+      </section>
+
+      <p class="foot mono" id="foot"></p>
+    </aside>
+  </main>
+
+  <dialog id="confirm">
+    <form method="dialog">
+      <h2>Stop filtering Spotify?</h2>
+      <p>Spotify will restart and play straight to your speakers again. Nothing gets censored until you route it back.</p>
+      <div class="dialog-actions">
+        <button value="cancel" class="secondary">Keep filtering</button>
+        <button value="ok" class="danger">Stop filtering</button>
+      </div>
+    </form>
+  </dialog>
+  <script src="/app.js"></script>
+</body>
+</html>
