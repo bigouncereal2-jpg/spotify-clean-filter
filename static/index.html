@@ -82,8 +82,23 @@
       </section>
 
       <section class="card">
+        <h2>Virtual mic</h2>
+        <label class="field">
+          <span class="field-head"><span>Also send the filtered music to</span></span>
+          <select id="mic"></select>
+        </label>
+        <p class="route" id="mic-status"><span class="dot"></span><span id="mic-text"></span></p>
+        <label class="field" id="mic-volume-field">
+          <span class="field-head"><span>Music volume on the mic</span><span class="mono" id="mic-volume-value"></span></span>
+          <input type="range" id="mic-volume" min="0" max="100" step="1">
+        </label>
+        <span class="caption" id="mic-caption"></span>
+      </section>
+
+      <section class="card">
         <h2>Spotify</h2>
         <p class="route" id="route"><span class="dot"></span><span id="route-text"></span></p>
+        <span class="caption" id="sink-caption"></span>
         <button class="primary" id="route-btn" hidden>Route Spotify through the filter</button>
         <button class="quiet" id="restore-btn" hidden>Stop filtering</button>
         <button class="secondary" id="words-btn">Edit word list</button>

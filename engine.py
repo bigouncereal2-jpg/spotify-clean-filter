@@ -10,6 +10,7 @@ recognition, and play a cleaned copy to the real speakers `delay` seconds later:
 Audio that hasn't been fully checked yet is never played (it comes out as silence).
 """
 import collections
+import ctypes
 import re
 import threading
 import time
@@ -50,6 +51,9 @@ class Settings:
     model: str = "large-v3"
     second_model: str = "large-v3-turbo"  # strict mode only
     swear_cut: str = "vocals"  # "vocals": the beat keeps playing, filtered so no word can be made out; "silence"
+    sink: str = "CABLE Input (VB-Audio Virtual Cable)"  # where Spotify plays so nobody hears it raw
+    mic_output: str = ""  # a virtual cable that also gets the cleaned music, to use as a mic ("" = off)
+    mic_volume: float = 0.6
 
 
 class Ring:
@@ -119,7 +123,17 @@ def spotify_root_pid() -> int | None:
     return roots[0] if roots else None
 
 
-def find_output_device(name: str, avoid: str):
+def device_family(name: str) -> str:
+    """'CABLE In 16ch (VB-Audio Virtual Cable)' -> 'vb-audio virtual cable': endpoints of one device share it."""
+    m = re.search(r"\(([^()]*)\)\s*$", name or "")
+    return (m.group(1) if m else name or "").strip().lower()
+
+
+def same_device(a: str, b: str) -> bool:
+    return bool(a and b) and device_family(a) == device_family(b)
+
+
+def find_output_device(name: str):
     """WASAPI output device index by name (None if it isn't connected); no name = Windows' default output."""
     apis = sd.query_hostapis()
     wasapi = next((i for i, a in enumerate(apis) if a["name"] == "Windows WASAPI"), None)
@@ -129,14 +143,64 @@ def find_output_device(name: str, avoid: str):
     if match is None and not name and wasapi is not None:
         default = apis[wasapi]["default_output_device"]
         match = default if default >= 0 else None
-    if match is not None and avoid and sd.query_devices(match)["name"].startswith(avoid):
-        match = next((i for i, d in devices if not d["name"].startswith(avoid)), None)
     return match
 
 
+def unmute_endpoint(name: str):
+    """A muted virtual cable passes silence; make sure the mic cable isn't muted in Windows."""
+    from pycaw.api.endpointvolume import IAudioEndpointVolume
+    from pycaw.utils import AudioUtilities
+    comtypes.CoInitialize()
+    col = AudioUtilities.GetDeviceEnumerator().EnumAudioEndpoints(0, 1)
+    for i in range(col.GetCount()):
+        dev = col.Item(i)
+        if AudioUtilities.CreateDevice(dev).FriendlyName == name:
+            vol = dev.Activate(IAudioEndpointVolume._iid_, comtypes.CLSCTX_ALL, None).QueryInterface(IAudioEndpointVolume)
+            vol.SetMute(0, None)
+
+
+class Output:
+    """One place the cleaned audio goes: the speakers, or a virtual cable that works as a mic."""
+
+    def __init__(self, engine: "FilterEngine", kind: str):
+        self.engine, self.kind = engine, kind
+        self.stream = None
+        self.cursor: int | None = None
+        self.last_play = 0.0
+        self.name = ""
+        self.problem = ""  # "missing" | "same" (mic = speakers)
+
+    @property
+    def wanted(self) -> str:
+        s = self.engine.settings
+        return s.output_device if self.kind == "speakers" else s.mic_output
+
+    def callback(self, outdata, frames, time_info, status):
+        eng = self.engine
+        self.last_play = time.monotonic()
+        delay, head = int(eng.settings.delay * RATE), eng.mix.head
+        if self.cursor is None:
+            if head < delay:
+                outdata.fill(0)
+                return
+            self.cursor = head - delay
+        lag = head - self.cursor
+        if lag > delay + RATE:
+            self.cursor = head - delay
+        elif lag < delay - RATE:
+            outdata.fill(0)
+            return
+        if self.kind == "mic" and not eng.mic_safe:
+            outdata.fill(0)
+        else:
+            gain = 1.0 if self.kind == "speakers" else eng.settings.mic_volume
+            outdata[:] = eng.render(self.cursor, frames, live=True) * gain
+        self.cursor += frames
+
+
 class FilterEngine:
-    def __init__(self, base: Path, settings: Settings, sink_name: str = "CABLE Input"):
-        self.base, self.settings, self.sink_name = Path(base), settings, sink_name
+    def __init__(self, base: Path, settings: Settings):
+        self.base, self.settings = Path(base), settings
         self.shared = Shared()
         self.mix, self.vox, self.safe = Ring(2), Ring(2), Ring(2)  # safe = beat-only with speech band cut
         self.dec = np.zeros(RING_SECONDS * FPS, np.int8)
@@ -146,7 +210,6 @@ class FilterEngine:
         self.final_floor: int | None = None  # nothing before this was ever analyzed
         self.sep_start = self.sep_done = 0
         self.marks: collections.deque = collections.deque(maxlen=20000)
-        self.play_cursor: int | None = None
         self.swears = swears_mod.SwearList.load(self.base / "words.txt")
         self._words_mtime = (self.base / "words.txt").stat().st_mtime
         self.lyrics_client = lyrics_mod.LyricsClient(self.base / "cache")
@@ -159,7 +222,8 @@ class FilterEngine:
         self.level_ref = 0.0
         self.running = True
         self.offline = False  # tests feed a file faster than real time: never skip ahead
-        self._stream = None
+        self.outputs = {"speakers": Output(self, "speakers"), "mic": Output(self, "mic")}
+        self.mic_safe = False  # only true while Spotify is provably not playing into the mic's cable
         self._output_lock = threading.Lock()
         self._threads = []
 
@@ -170,13 +234,14 @@ class FilterEngine:
             t = threading.Thread(target=self._guard(target), daemon=True, name=target.__name__)
             t.start()
             self._threads.append(t)
-        self.open_output()
+        self.open_outputs()
 
     def stop(self):
         self.running = False
         self.watcher.stop()
-        if self._stream:
-            self._stream.close()
+        for o in self.outputs.values():
+            if o.stream:
+                o.stream.close()
         try:  # don't leave Spotify muted in the Windows mixer after we quit
             muter = SpotifyMuter()
             muter.refresh()
@@ -194,29 +259,45 @@ class FilterEngine:
                 self.final_sample = -1
         return run
 
-    def open_output(self):
-        """(Re)open the speakers. If they can't be opened, say so and let the watchdog retry."""
+    @property
+    def play_cursor(self) -> int | None:
+        c = self.outputs["speakers"].cursor
+        return c if c is not None else self.outputs["mic"].cursor
+
+    def open_outputs(self):
+        """(Re)open the speakers and the mic cable. Anything that can't be opened is flagged and retried."""
         with self._output_lock:
-            if self._stream:
-                self._stream.close()
-            self._stream = None
+            for o in self.outputs.values():
+                if o.stream:
+                    o.stream.close()
+                o.stream, o.name, o.problem = None, "", ""
             sd._terminate()  # rescan devices so a reconnected speaker is found again
             sd._initialize()
-            name = self.settings.output_device
-            index = find_output_device(name, self.sink_name)
-            try:
-                if index is None:
-                    raise sd.PortAudioError("not connected")
-                stream = sd.OutputStream(device=index, samplerate=RATE, channels=2, dtype="float32",
-                                         callback=self._play, latency=0.25, blocksize=2048,
-                                         extra_settings=sd.WasapiSettings(auto_convert=True))
-                stream.start()
-            except sd.PortAudioError:
-                self.output_missing, self.output_name = name or "Your speakers", ""
-                return
-            self._stream, self.output_missing = stream, ""
-            self._last_play = time.monotonic()
-            self.output_name = sd.query_devices(index)["name"]
+            for o in self.outputs.values():
+                if o.kind == "mic" and not o.wanted:
+                    continue
+                index = find_output_device(o.wanted)
+                name = sd.query_devices(index)["name"] if index is not None else ""
+                if not name or (o.kind == "speakers" and same_device(name, self.settings.sink)):
+                    o.problem = "missing"
+                    continue
+                if o.kind == "mic" and same_device(name, self.outputs["speakers"].name):
+                    o.problem = "same"
+                    continue
+                try:
+                    o.stream = sd.OutputStream(device=index, samplerate=RATE, channels=2, dtype="float32",
+                                               callback=o.callback, latency=0.25, blocksize=2048,
+                                               extra_settings=sd.WasapiSettings(auto_convert=True))
+                    o.stream.start()
+                except sd.PortAudioError:
+                    o.stream, o.problem = None, "missing"
+                    continue
+                o.name, o.last_play = name, time.monotonic()
+                if o.kind == "mic":
+                    try:
+                        unmute_endpoint(name)
+                    except (comtypes.COMError, OSError, ctypes.ArgumentError):
+                        pass
 
     def _load_models(self):
         from vocals import VocalIsolator
@@ -464,24 +545,6 @@ class FilterEngine:
             self.shared.events.append(Event(time.time(), "silenced", text, mark.title if mark else ""))
 
     # ---------- 4. playback ----------
-    def _play(self, outdata, frames, time_info, status):
-        self._last_play = time.monotonic()
-        delay = int(self.settings.delay * RATE)
-        head = self.mix.head
-        if self.play_cursor is None:
-            if head < delay:
-                outdata.fill(0)
-                return
-            self.play_cursor = head - delay
-        lag = head - self.play_cursor
-        if lag > delay + RATE:
-            self.play_cursor = head - delay
-        elif lag < delay - RATE:
-            outdata.fill(0)
-            return
-        outdata[:] = self.render(self.play_cursor, frames, live=True)
-        self.play_cursor += frames
-
     def render(self, start: int, frames: int, live: bool = False) -> np.ndarray:
         """Cleaned audio for [start, start + frames): plays, vocals removed, or silence. Unchecked = silence."""
         pad = 220
@@ -508,21 +571,32 @@ class FilterEngine:
     def _watch_loop(self):
         muter = SpotifyMuter()
         while self.running:
+            sink = self.settings.sink
             active = [d for d, state in self._spotify_sessions(muter) if state == 1]
-            if active:  # Spotify is playing: it must be playing into the cable, or it gets muted
-                self.routed = all(d.startswith(self.sink_name) for d in active)
+            pref = (spotify_output.selected_device() or {}).get("name", "")
+            if active:  # Spotify is playing: it must be playing into the silent output, or it gets muted
+                self.routed = all(same_device(d, sink) for d in active)
                 muter.set_muted(not self.routed)
             else:  # paused: go by Spotify's output setting
-                pref = spotify_output.selected_device() or {}
-                self.routed = pref.get("name", "").startswith(self.sink_name)
+                self.routed = same_device(pref, sink)
                 if self.routed:
                     muter.set_muted(False)
             muter.maintain()
-            stalled = self._stream is not None and time.monotonic() - self._last_play > 3
-            if self._stream is None or not self._stream.active or stalled:  # speakers gone or back (Bluetooth)
-                if time.monotonic() - getattr(self, "_last_open", 0) > 3:
-                    self._last_open = time.monotonic()
-                    self.open_output()
+            mic = self.outputs["mic"]
+            self.mic_safe = bool(mic.stream) and not same_device(mic.name, sink) and not any(
+                same_device(d, mic.name) for d in active + [pref])
+            now = time.monotonic()
+            broken = set()
+            for k, o in self.outputs.items():
+                if o.stream is not None:
+                    if not o.stream.active or now - o.last_play > 3:
+                        broken.add(k)
+                elif k == "speakers" or o.wanted:
+                    broken.add(k)
+            wait = 3 if "speakers" in broken else 15  # a missing mic cable shouldn't keep glitching the speakers
+            if broken and now - getattr(self, "_last_open", 0) > wait:
+                self._last_open = now
+                self.open_outputs()
             self.shared.warnings = self._cable_listeners()
             if not self.routed and self.shared.status == "filtering":
                 self.shared.status = "unrouted"
@@ -559,7 +633,8 @@ class FilterEngine:
             try:
                 dev = devices.Item(i)
                 name = AudioUtilities.CreateDevice(dev).FriendlyName
-                if not name.startswith(self.sink_name.replace("Input", "Output")):
+                sink = self.settings.sink
+                if not (sink.startswith("CABLE In") and same_device(name, sink) and name.startswith("CABLE Output")):
                     continue
                 se = dev.Activate(IAudioSessionManager2._iid_, comtypes.CLSCTX_ALL, None).QueryInterface(
                     IAudioSessionManager2).GetSessionEnumerator()
@@ -571,6 +646,19 @@ class FilterEngine:
             except (comtypes.COMError, psutil.Error):
                 continue
         return warnings
+
+    def _mic_state(self) -> dict:
+        mic, s = self.outputs["mic"], self.settings
+        if not s.mic_output:
+            state = "off"
+        elif mic.problem:
+            state = mic.problem
+        elif not self.mic_safe:
+            state = "spotify"  # Spotify still plays into this cable
+        else:
+            state = "on"
+        heard_as = re.sub(r"^CABLE In(put| 16ch)", "CABLE Output", s.mic_output) if s.mic_output else ""
+        return {"state": state, "device": s.mic_output, "record_as": heard_as, "volume": s.mic_volume}
 
     # ---------- UI snapshot ----------
     def snapshot(self) -> dict:
@@ -605,5 +693,8 @@ class FilterEngine:
             "words": [dict(w, text=self.swears.censor(w["text"], True) if w["swear"] else w["text"]) for w in words],
             "events": [{"at": e.at, "kind": e.kind, "text": e.text, "track": e.track} for e in list(sh.events)[-12:]],
             "silenced": sh.silenced, "vocals_removed": round(sh.vocals_removed_s),
-            "output": getattr(self, "output_name", ""), "output_missing": getattr(self, "output_missing", ""), "gpu": sh.model_device, "separation": sh.separation,
+            "output": self.outputs["speakers"].name,
+            "output_missing": (self.settings.output_device or "Your speakers") if self.outputs["speakers"].problem else "",
+            "mic": self._mic_state(), "sink": self.settings.sink,
+            "gpu": sh.model_device, "separation": sh.separation,
         }

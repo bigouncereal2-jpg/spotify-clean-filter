@@ -215,6 +215,7 @@ select {
 }
 
 .route { display: flex; align-items: center; gap: 8px; color: var(--text-2); }
+[hidden] { display: none !important; }
 button.primary, button.secondary, button.danger, button.quiet {
   height: 36px;
   padding: 0 16px;

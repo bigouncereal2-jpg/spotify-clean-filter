@@ -10,3 +10,4 @@
 - How it works: Spotify's own output pref (`audio.device_selected`) points at VB-Audio `CABLE Input` (silent sink). `capture.py` grabs Spotify via process loopback, `vocals.py` (MDX ONNX, DirectML) splits vocals, `asr.py` (faster-whisper large-v3 + turbo with an explicit prompt, CUDA) finds swears, `engine.py` plays the cleaned audio `delay` s later. Unchecked audio is always silence.
 - onnxruntime: faster-whisper pulls in CPU `onnxruntime`; it must be replaced by `onnxruntime-directml` (see the .bat).
 - Muting Spotify's session also silences process-loopback capture, so routing (not muting) is what keeps raw audio off the speakers.
+- Virtual mic: `Settings.mic_output` is a second output stream (`engine.Output`). It only plays while `mic_safe` (Spotify isn't playing into that cable, checked every second); picking a mic cable that is also Spotify's silent sink moves the sink to Steam Streaming Speakers and restarts Spotify.

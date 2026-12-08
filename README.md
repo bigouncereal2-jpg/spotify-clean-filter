@@ -30,7 +30,13 @@ No automatic filter is perfect. Speech recognition can still mishear a word with
 2. Double-click `Clean Filter.bat`. The first run creates `.venv`, installs `requirements.txt` and downloads the models.
 3. In the app, click "Route Spotify through the filter". This restarts Spotify once with its output set to `CABLE Input` (a backup of Spotify's settings is saved as `prefs.cleanfilter-backup`).
 
-While Spotify points at the cable it is silent unless Clean Filter is running. "Stop filtering" in the app puts Spotify back on your speakers. Don't pick `CABLE Output` as your mic anywhere: that would hear Spotify unfiltered (the app warns if something records it).
+While Spotify points at the cable it is silent unless Clean Filter is running. "Stop filtering" in the app puts Spotify back on your speakers. Don't pick `CABLE Output` as your mic while Spotify itself plays into the cable: that would hear Spotify unfiltered (the app warns if something records it). Use the Virtual mic setting below instead, which moves Spotify off the cable first.
+
+## Virtual mic
+
+Under "Virtual mic", pick `CABLE Input (VB-Audio Virtual Cable)` to also send the filtered music into the cable, then choose `CABLE Output` as your microphone in Roblox. The mic carries only the filtered music (not your voice), at its own volume, while the speakers keep playing too.
+
+Because Spotify itself must never play into that cable, Clean Filter first moves Spotify's silent output to `Steam Streaming Speakers` (or Voicemod's dummy output) and restarts Spotify once. The mic stays silent until Spotify is provably off the cable.
 
 ## Word list
 

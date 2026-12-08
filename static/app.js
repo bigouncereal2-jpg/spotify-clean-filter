@@ -130,6 +130,8 @@ function renderSettings(s) {
   $("route-btn").hidden = s.routed || !s.sink_present;
   $("route-btn").disabled = !!s.busy;
   $("restore-btn").hidden = !s.routed || !s.original;
+  renderMic(s);
+  $("sink-caption").textContent = s.routed ? `Spotify plays silently into ${s.sink}` : "";
   $("stat-cuts").textContent = s.silenced;
   const v = s.vocals_removed;
   $("stat-vocals").textContent = `${Math.floor(v / 60)}:${String(v % 60).padStart(2, "0")}`;
@@ -138,6 +140,34 @@ function renderSettings(s) {
   if (s.separation) parts.push(`vocal split on ${s.separation === "CPU" ? "CPU" : "GPU"}`);
   if (s.output) parts.push(`out: ${s.output}`);
   $("foot").textContent = parts.join(" · ");
+}
+
+function renderMic(s) {
+  const m = s.mic;
+  const options = [`<option value="">Off</option>`].concat(
+    s.mic_devices.map((d) => `<option value="${esc(d)}"${d === m.device ? " selected" : ""}>${esc(d)}</option>`)).join("");
+  if ($("mic").dataset.key !== options + m.device && document.activeElement !== $("mic")) {
+    $("mic").innerHTML = options;
+    $("mic").value = m.device;
+    $("mic").dataset.key = options + m.device;
+  }
+  const states = {
+    off: ["", "Off"],
+    on: ["is-ok", "Sending the filtered music"],
+    spotify: ["is-wait", "Moving Spotify off this cable first"],
+    missing: ["is-bad", `Can't open ${m.device}`],
+    same: ["is-bad", "That's the same device as your speakers"],
+  };
+  const [cls, text] = states[m.state] || ["", m.state];
+  $("mic-status").className = "route " + cls;
+  $("mic-text").textContent = text;
+  $("mic-status").hidden = m.state === "off";
+  $("mic-volume-field").hidden = m.state === "off";
+  if (document.activeElement !== $("mic-volume")) $("mic-volume").value = Math.round(m.volume * 100);
+  $("mic-volume-value").textContent = `${$("mic-volume").value}%`;
+  $("mic-caption").textContent = m.state === "off"
+    ? "Pick a virtual cable to use the filtered music as a microphone, alongside your speakers"
+    : `In Roblox, choose ${m.record_as} as your microphone. It carries only the filtered music, not your voice`;
 }
 
 function render() {
@@ -232,6 +262,10 @@ $("mild").addEventListener("change", (e) => setSetting({ include_mild: e.target.
 $("delay").addEventListener("input", (e) => { $("delay-value").textContent = `${e.target.value} s`; });
 $("delay").addEventListener("change", (e) => setSetting({ delay: Number(e.target.value) }));
 $("device").addEventListener("change", (e) => setSetting({ output_device: e.target.value }));
+$("mic").addEventListener("change", (e) => setSetting({ mic_output: e.target.value }));
+$("mic").addEventListener("focus", () => action("refresh_devices"));
+$("mic-volume").addEventListener("input", (e) => { $("mic-volume-value").textContent = `${e.target.value}%`; });
+$("mic-volume").addEventListener("change", (e) => setSetting({ mic_volume: Number(e.target.value) / 100 }));
 $("device").addEventListener("focus", () => action("refresh_devices"));
 $("route-btn").addEventListener("click", () => action("route"));
 $("words-btn").addEventListener("click", () => action("edit_words"));
